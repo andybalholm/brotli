@@ -157,8 +157,14 @@ func expectQuality(s string) (q float64, rest string) {
 		if b < '0' || b > '9' {
 			break
 		}
-		n = n*10 + int(b) - '0'
-		d *= 10
+		// Keep consuming digits so the rest of the header still parses,
+		// but stop accumulating once another digit could overflow n or d.
+		// Extra fractional precision beyond this point is irrelevant: an
+		// HTTP qvalue has at most three fractional digits (RFC 7231).
+		if d < 1e8 {
+			n = n*10 + int(b) - '0'
+			d *= 10
+		}
 	}
 	return q + float64(n)/float64(d), s[i:]
 }

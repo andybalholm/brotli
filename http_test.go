@@ -23,6 +23,11 @@ var acceptEncodingCases = []struct {
 	{"*;q=0.5, br", "br"},
 	{"*;q=0.1, gzip;q=0.5", "gzip"},
 	{"*, br;q=0, gzip;q=0", ""},
+	// A qvalue with many fractional digits must not overflow into a
+	// negative weight and get discarded: the preference is positive.
+	{"gzip;q=0.1234567890123456789", "gzip"},
+	{"br;q=0.0000000000000000001, gzip", "gzip"},
+	{"br;q=0.9999999999999999999, gzip;q=0.5", "br"},
 }
 
 func TestNegotiateContentEncoding(t *testing.T) {
