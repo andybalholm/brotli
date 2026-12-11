@@ -1242,3 +1242,47 @@ func TestWriterV2CloseAndStickyError(t *testing.T) {
 		}
 	})
 }
+
+func TestWriterV2Flush(t *testing.T) {
+	input, err := os.ReadFile("testdata/Isaac.Newton-Opticks.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= 19; i++ {
+		level := i % 10
+		var out bytes.Buffer
+		w := NewWriterV2(&out, level)
+		if i >= 10 {
+			// Encode each Write at once, so Flush never has a block buffered.
+			w.BlockSize = 0
+		}
+		written := 0
+		// Write sizes below, above and exactly at the 64 KiB block size,
+		// including none.
+		for _, n := range []int{0, 1, 2, 3, 100, 1000, 7, 70000, 0, 30000, 1 << 16} {
+			if _, err := w.Write(input[written : written+n]); err != nil {
+				t.Fatalf("level %d, BlockSize %d: Write: %v", level, w.BlockSize, err)
+			}
+			written += n
+			if err := w.Flush(); err != nil {
+				t.Fatalf("level %d, BlockSize %d: Flush: %v", level, w.BlockSize, err)
+			}
+			// Everything written so far must decode, and the stream must
+			// then simply end, without a format error.
+			r := NewReader(bytes.NewReader(out.Bytes()))
+			got := make([]byte, written)
+			if _, err := io.ReadFull(r, got); err != nil || !bytes.Equal(got, input[:written]) {
+				t.Fatalf("level %d, BlockSize %d: after Flush at %d bytes: %v", level, w.BlockSize, written, err)
+			}
+			if n, err := r.Read(make([]byte, 1)); n != 0 || err != io.ErrUnexpectedEOF {
+				t.Fatalf("level %d, BlockSize %d: after Flush at %d bytes: Read past the data: %d, %v", level, w.BlockSize, written, n, err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("level %d, BlockSize %d: Close: %v", level, w.BlockSize, err)
+		}
+		if err := checkCompressedData(out.Bytes(), input[:written]); err != nil {
+			t.Fatalf("level %d, BlockSize %d: %v", level, w.BlockSize, err)
+		}
+	}
+}

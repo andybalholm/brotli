@@ -98,3 +98,67 @@ func TestWriterCloseAndStickyError(t *testing.T) {
 		})
 	}
 }
+
+func TestWriterFlush(t *testing.T) {
+	for _, blockSize := range []int{0, 4} {
+		var buf bytes.Buffer
+		w := &Writer{
+			Dest:        &buf,
+			MatchFinder: NoMatchFinder{},
+			Encoder:     TextEncoder{},
+			BlockSize:   blockSize,
+		}
+		if _, err := w.Write([]byte("abcdef")); err != nil {
+			t.Fatalf("Write (blockSize=%d): %v", blockSize, err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatalf("Flush (blockSize=%d): %v", blockSize, err)
+		}
+		if got := buf.String(); got != "abcdef" {
+			t.Fatalf("after Flush (blockSize=%d): got %q, want %q", blockSize, got, "abcdef")
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("Close (blockSize=%d): %v", blockSize, err)
+		}
+		if err := w.Flush(); err != errWriterClosed {
+			t.Fatalf("Flush after Close (blockSize=%d): got %v, want %v", blockSize, err, errWriterClosed)
+		}
+	}
+
+	t.Run("not_a_flusher", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := &Writer{Dest: &buf, MatchFinder: NoMatchFinder{}, Encoder: echoEncoder{}, BlockSize: 4}
+		if _, err := w.Write([]byte("ab")); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != errFlushNotSupported {
+			t.Fatalf("got %v, want %v", err, errFlushNotSupported)
+		}
+		if buf.Len() != 0 {
+			t.Fatalf("Flush wrote %q", buf.String())
+		}
+	})
+
+	// failAt 1 fails the write of the buffered block, 2 the write of what
+	// the Encoder's Flush returns.
+	for _, failAt := range []int{1, 2} {
+		t.Run("sticky_error", func(t *testing.T) {
+			errBoom := errors.New("boom")
+			w := &Writer{
+				Dest:        &failOnceWriter{failAt: failAt, err: errBoom},
+				MatchFinder: NoMatchFinder{},
+				Encoder:     TextEncoder{},
+				BlockSize:   4,
+			}
+			if _, err := w.Write([]byte("ab")); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != errBoom {
+				t.Fatalf("Flush (failAt=%d): got %v, want %v", failAt, err, errBoom)
+			}
+			if err := w.Flush(); err != errBoom {
+				t.Fatalf("second Flush (failAt=%d): got %v, want %v", failAt, err, errBoom)
+			}
+		})
+	}
+}

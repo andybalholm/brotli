@@ -16,6 +16,7 @@ import (
 )
 
 var errWriterClosed = errors.New("matchfinder: Writer is closed")
+var errFlushNotSupported = errors.New("matchfinder: Encoder does not implement Flusher")
 
 // A Match is the basic unit of LZ77 compression.
 type Match struct {
@@ -43,6 +44,15 @@ type Encoder interface {
 	// Reset clears any internal state, preparing the Encoder to be used with
 	// a new stream.
 	Reset()
+}
+
+// Flusher is implemented by Encoders that can make the data they have encoded
+// so far decodable without ending the stream. Writer.Flush requires it.
+type Flusher interface {
+	// Flush appends to dst any output the Encoder is holding back, followed
+	// by whatever the format needs for everything encoded so far to be
+	// decodable, and returns the extended slice.
+	Flush(dst []byte) []byte
 }
 
 // A Writer uses MatchFinder and Encoder to write compressed data to Dest.
@@ -93,6 +103,33 @@ func (w *Writer) writeBlock(p []byte, lastBlock bool) (n int, err error) {
 	w.outBuf = w.Encoder.Encode(w.outBuf, p, w.matches, lastBlock)
 	_, w.err = w.Dest.Write(w.outBuf)
 	return len(p), w.err
+}
+
+// Flush compresses any buffered data and writes everything compressed so far
+// to Dest, so that it can be decoded without the rest of the stream.
+// The Encoder must implement Flusher. Each flush ends a block, so many small
+// flushes can make the output larger than the input.
+func (w *Writer) Flush() error {
+	if w.closed {
+		return errWriterClosed
+	}
+	if w.err != nil {
+		return w.err
+	}
+	f, ok := w.Encoder.(Flusher)
+	if !ok {
+		return errFlushNotSupported
+	}
+	if len(w.inBuf) > 0 {
+		w.writeBlock(w.inBuf, false)
+		w.inBuf = w.inBuf[:0]
+		if w.err != nil {
+			return w.err
+		}
+	}
+	w.outBuf = f.Flush(w.outBuf[:0])
+	_, w.err = w.Dest.Write(w.outBuf)
+	return w.err
 }
 
 func (w *Writer) Close() error {

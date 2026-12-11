@@ -8,6 +8,9 @@ type TextEncoder struct{}
 
 func (t TextEncoder) Reset() {}
 
+// Flush implements Flusher. A TextEncoder holds nothing back.
+func (t TextEncoder) Flush(dst []byte) []byte { return dst }
+
 func (t TextEncoder) Encode(dst []byte, src []byte, matches []Match, lastBlock bool) []byte {
 	pos := 0
 	for _, m := range matches {
