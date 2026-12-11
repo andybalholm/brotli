@@ -49,7 +49,7 @@ const (
 	decoderErrorAllocRingBuffer2            = -27
 	decoderErrorAllocBlockTypeTrees         = -30
 	decoderErrorUnreachable                 = -31
-	decoderErrorWindowTooLarge              = -32
+	decoderErrorWindowTooLarge              = -32 // Not in the C library.
 )
 
 const huffmanTableBits = 8

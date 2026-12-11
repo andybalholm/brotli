@@ -25,10 +25,13 @@ type ReaderOptions struct {
 	// It is disabled by default. Applications such as PDF readers may require it.
 	LargeWindow bool
 
-	// MaxWindowSize rejects streams whose window is larger than this many
-	// bytes, before the decoder allocates it. It limits the memory a Reader
-	// uses on untrusted input. A stream's window is (1 << WBITS) - 16 bytes,
-	// at most 16 MiB, or 1 GiB with LargeWindow; 0 accepts up to that maximum.
+	// MaxWindowSize rejects a stream whose window is larger than this many
+	// bytes. It checks the window size the stream declares in its header,
+	// before the window is allocated; it is not a limit on memory use.
+	// A stream's window is (1 << WBITS) - 16 bytes, at most 16 MiB, or 1 GiB
+	// with LargeWindow. Encoders may declare more than a stream needs:
+	// NewWriter declares 4 MiB and NewWriterV2 16 MiB.
+	// 0 or less accepts any window.
 	MaxWindowSize int
 }
 

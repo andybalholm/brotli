@@ -88,7 +88,7 @@ func TestReaderMaxWindowSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		window := 1<<lgwin - 16
-		for _, limit := range []int{0, window, window + 1, window - 1} {
+		for _, limit := range []int{0, -1, window, window + 1, window - 1} {
 			r := NewReaderOptions(bytes.NewReader(compressed.Bytes()), ReaderOptions{MaxWindowSize: limit})
 			got, err := io.ReadAll(r)
 			if limit == window-1 {
@@ -120,5 +120,24 @@ func TestReaderMaxWindowSizeLargeWindow(t *testing.T) {
 	r.Reset(bytes.NewReader(window30))
 	if _, err := io.ReadAll(r); err != decodeError(decoderErrorWindowTooLarge) {
 		t.Fatalf("window 30: got %v, want WINDOW_TOO_LARGE", err)
+	}
+}
+
+// The declared window is checked when the header is read, before the window
+// is allocated.
+func TestReaderMaxWindowSizeBeforeAllocation(t *testing.T) {
+	for _, stream := range [][]byte{
+		// A window of 16 MiB and an uncompressed meta-block that fills it.
+		{0xcf, 0xff, 0xff, 0xff},
+		// An empty stream with a window of 16 MiB, as NewWriterV2 writes it.
+		{0x3f},
+	} {
+		r := NewReaderOptions(bytes.NewReader(stream), ReaderOptions{MaxWindowSize: 1 << 20})
+		if _, err := io.ReadAll(r); err != decodeError(decoderErrorWindowTooLarge) {
+			t.Fatalf("%x: got %v, want WINDOW_TOO_LARGE", stream, err)
+		}
+		if r.ringbuffer != nil {
+			t.Fatalf("%x: allocated a %d-byte ring buffer", stream, len(r.ringbuffer))
+		}
 	}
 }
