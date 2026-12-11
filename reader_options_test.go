@@ -75,3 +75,50 @@ func TestReaderLargeWindowMinimumAndOrdinaryStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestReaderMaxWindowSize(t *testing.T) {
+	data := bytes.Repeat([]byte("Brotli window size\n"), 1000)
+	for lgwin := 10; lgwin <= 24; lgwin++ {
+		var compressed bytes.Buffer
+		w := NewWriterOptions(&compressed, WriterOptions{Quality: 5, LGWin: lgwin})
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		window := 1<<lgwin - 16
+		for _, limit := range []int{0, window, window + 1, window - 1} {
+			r := NewReaderOptions(bytes.NewReader(compressed.Bytes()), ReaderOptions{MaxWindowSize: limit})
+			got, err := io.ReadAll(r)
+			if limit == window-1 {
+				if err != decodeError(decoderErrorWindowTooLarge) {
+					t.Fatalf("lgwin %d, limit %d: got %v, want WINDOW_TOO_LARGE", lgwin, limit, err)
+				}
+				// Reset must retain the limit after the error.
+				r.Reset(bytes.NewReader(compressed.Bytes()))
+				if _, err := io.ReadAll(r); err != decodeError(decoderErrorWindowTooLarge) {
+					t.Fatalf("lgwin %d, limit %d, after Reset: got %v, want WINDOW_TOO_LARGE", lgwin, limit, err)
+				}
+				continue
+			}
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("lgwin %d, limit %d: len=%d err=%v", lgwin, limit, len(got), err)
+			}
+		}
+	}
+}
+
+func TestReaderMaxWindowSizeLargeWindow(t *testing.T) {
+	// Reference Brotli CLI, quality 11, windows 25 and 30.
+	window25, _ := hex.DecodeString("1159fd7f047e67821d3bc54a87d99742506f452497204674a990c656043d56216084fc931cf52200")
+	window30, _ := hex.DecodeString("115efd7f047e67821d3bc54a87d99742506f452497204674a990c656043d56216084fc931cf52200")
+	r := NewReaderOptions(bytes.NewReader(window25), ReaderOptions{LargeWindow: true, MaxWindowSize: 1<<25 - 16})
+	if _, err := io.ReadAll(r); err != nil {
+		t.Fatalf("window 25: %v", err)
+	}
+	r.Reset(bytes.NewReader(window30))
+	if _, err := io.ReadAll(r); err != decodeError(decoderErrorWindowTooLarge) {
+		t.Fatalf("window 30: got %v, want WINDOW_TOO_LARGE", err)
+	}
+}

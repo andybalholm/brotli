@@ -88,6 +88,7 @@ const (
 
 type Reader struct {
 	largeWindow bool
+	maxWindow   int
 	src         io.Reader
 	buf         []byte // scratch space for reading from src
 	in          []byte // current chunk to decode; usually aliases buf

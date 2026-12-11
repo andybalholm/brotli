@@ -49,6 +49,7 @@ const (
 	decoderErrorAllocRingBuffer2            = -27
 	decoderErrorAllocBlockTypeTrees         = -30
 	decoderErrorUnreachable                 = -31
+	decoderErrorWindowTooLarge              = -32
 )
 
 const huffmanTableBits = 8
@@ -2246,6 +2247,10 @@ func decoderDecompressStream(s *Reader, available_in *uint, next_in *[]byte, ava
 		/* Fall through. */
 		case stateInitialize:
 			s.max_backward_distance = (1 << s.window_bits) - windowGap
+			if s.maxWindow > 0 && s.max_backward_distance > s.maxWindow {
+				result = decoderErrorWindowTooLarge
+				break
+			}
 
 			if s.block_type_trees == nil {
 				/* Allocate memory for both block_type_trees and block_len_trees. */
@@ -2612,6 +2617,8 @@ func decoderErrorString(c int) string {
 		return "DICTIONARY"
 	case decoderErrorFormatWindowBits:
 		return "WINDOW_BITS"
+	case decoderErrorWindowTooLarge:
+		return "WINDOW_TOO_LARGE"
 	case decoderErrorFormatPadding1:
 		return "PADDING_1"
 	case decoderErrorFormatPadding2:

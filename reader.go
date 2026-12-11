@@ -24,6 +24,12 @@ type ReaderOptions struct {
 	// LargeWindow accepts the large-window extension defined by RFC 9841.
 	// It is disabled by default. Applications such as PDF readers may require it.
 	LargeWindow bool
+
+	// MaxWindowSize rejects streams whose window is larger than this many
+	// bytes, before the decoder allocates it. It limits the memory a Reader
+	// uses on untrusted input. A stream's window is (1 << WBITS) - 16 bytes,
+	// at most 16 MiB, or 1 GiB with LargeWindow; 0 accepts up to that maximum.
+	MaxWindowSize int
 }
 
 // NewReader creates a new Reader reading the given reader.
@@ -33,7 +39,7 @@ func NewReader(src io.Reader) *Reader {
 
 // NewReaderOptions creates a Reader with the supplied decoding options.
 func NewReaderOptions(src io.Reader, options ReaderOptions) *Reader {
-	r := &Reader{largeWindow: options.LargeWindow}
+	r := &Reader{largeWindow: options.LargeWindow, maxWindow: options.MaxWindowSize}
 	r.Reset(src)
 	return r
 }
@@ -48,6 +54,7 @@ func (r *Reader) Reset(src io.Reader) error {
 		// undefined. Clear out everything but the buffers.
 		*r = Reader{
 			largeWindow:      r.largeWindow,
+			maxWindow:        r.maxWindow,
 			buf:              r.buf,
 			block_type_trees: r.block_type_trees,
 			literal_hgroup: huffmanTreeGroup{
