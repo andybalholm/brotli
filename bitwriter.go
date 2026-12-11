@@ -40,6 +40,17 @@ func (w *bitWriter) writeSingleBit(bit bool) {
 	}
 }
 
+// alignWithMetadata writes out all buffered bits. If they do not end on a byte
+// boundary, it first adds an empty metadata meta-block (RFC 7932, section 9.2),
+// whose padding ends the byte, as the reference encoder does when flushing.
+func (w *bitWriter) alignWithMetadata() {
+	if w.nbits%8 != 0 {
+		// ISLAST = 0, MNIBBLES = 0 (coded as 3), reserved = 0, MSKIPBYTES = 0.
+		w.writeBits(6, 6)
+	}
+	w.jumpToByteBoundary()
+}
+
 func (w *bitWriter) jumpToByteBoundary() {
 	dst := w.dst
 	for w.nbits != 0 {

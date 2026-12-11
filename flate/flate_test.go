@@ -210,3 +210,57 @@ func BenchmarkStdlibLevels(b *testing.B) {
 		})
 	}
 }
+
+func TestWriterFlush(t *testing.T) {
+	data, err := os.ReadFile("../testdata/Isaac.Newton-Opticks.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gz := range []bool{false, true} {
+		for level := 1; level < 10; level++ {
+			b := new(bytes.Buffer)
+			w := NewWriter(b, level)
+			if gz {
+				w = NewGZIPWriter(b, level)
+			}
+			written := 0
+			// Write sizes below and above the 64 KiB block size, including none.
+			for _, n := range []int{0, 1, 100, 70000, 0, 3000} {
+				if _, err := w.Write(data[written : written+n]); err != nil {
+					t.Fatalf("gzip=%v level %d: Write: %v", gz, level, err)
+				}
+				written += n
+				if err := w.Flush(); err != nil {
+					t.Fatalf("gzip=%v level %d: Flush: %v", gz, level, err)
+				}
+				// A sync flush ends with an empty stored block, as in zlib.
+				if !bytes.HasSuffix(b.Bytes(), []byte{0, 0, 0xff, 0xff}) {
+					t.Fatalf("gzip=%v level %d: Flush at %d bytes did not end with 00 00 ff ff", gz, level, written)
+				}
+				var r io.Reader = flate.NewReader(bytes.NewReader(b.Bytes()))
+				if gz {
+					if r, err = gzip.NewReader(bytes.NewReader(b.Bytes())); err != nil {
+						t.Fatalf("gzip level %d: after Flush at %d bytes: %v", level, written, err)
+					}
+				}
+				got := make([]byte, written)
+				if _, err := io.ReadFull(r, got); err != nil || !bytes.Equal(got, data[:written]) {
+					t.Fatalf("gzip=%v level %d: after Flush at %d bytes: %v", gz, level, written, err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("gzip=%v level %d: Close: %v", gz, level, err)
+			}
+			var r io.Reader = flate.NewReader(bytes.NewReader(b.Bytes()))
+			if gz {
+				if r, err = gzip.NewReader(bytes.NewReader(b.Bytes())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := io.ReadAll(r)
+			if err != nil || !bytes.Equal(got, data[:written]) {
+				t.Fatalf("gzip=%v level %d: after Close: %d bytes, %v", gz, level, len(got), err)
+			}
+		}
+	}
+}

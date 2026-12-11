@@ -26,6 +26,14 @@ func (e *FastEncoder) Reset() {
 	e.bw = bitWriter{}
 }
 
+// Flush implements matchfinder.Flusher. Before Encode writes the stream
+// header, there is nothing to flush.
+func (e *FastEncoder) Flush(dst []byte) []byte {
+	e.bw.dst = dst
+	e.bw.alignWithMetadata()
+	return e.bw.dst
+}
+
 func (e *FastEncoder) Encode(dst []byte, src []byte, matches []matchfinder.Match, lastBlock bool) []byte {
 	e.bw.dst = dst
 	if !e.wroteHeader {

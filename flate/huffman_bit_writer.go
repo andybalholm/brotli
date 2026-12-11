@@ -81,6 +81,10 @@ type huffmanBitWriter struct {
 }
 
 func NewEncoder() matchfinder.Encoder {
+	return newHuffmanBitWriter()
+}
+
+func newHuffmanBitWriter() *huffmanBitWriter {
 	return &huffmanBitWriter{
 		literalFreq:     make([]int32, maxNumLit),
 		offsetFreq:      make([]int32, offsetCodeCount),
@@ -522,6 +526,17 @@ func (w *huffmanBitWriter) writeTokens(matches []matchfinder.Match, input []byte
 		}
 		pos += m.Length
 	}
+}
+
+// Flush implements matchfinder.Flusher with an empty stored block, as the
+// standard library's flate.Writer does.
+func (w *huffmanBitWriter) Flush(dst []byte) []byte {
+	w.dst = dst
+	w.writeStoredHeader(0, false)
+	w.flush()
+	dst = w.dst
+	w.dst = nil
+	return dst
 }
 
 func (w *huffmanBitWriter) Encode(dst []byte, src []byte, matches []matchfinder.Match, lastBlock bool) []byte {
