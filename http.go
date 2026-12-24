@@ -16,9 +16,7 @@ func HTTPCompressor(w http.ResponseWriter, r *http.Request) io.WriteCloser {
 }
 
 func HTTPCompressorWithLevel(w http.ResponseWriter, r *http.Request, level int) io.WriteCloser {
-	if w.Header().Get("Vary") == "" {
-		w.Header().Set("Vary", "Accept-Encoding")
-	}
+	addVaryAcceptEncoding(w.Header())
 
 	encoding := negotiateContentEncoding(r, []string{"br", "gzip"})
 	switch encoding {
@@ -35,6 +33,20 @@ func HTTPCompressorWithLevel(w http.ResponseWriter, r *http.Request, level int) 
 		}
 	}
 	return nopCloser{w}
+}
+
+// addVaryAcceptEncoding adds Accept-Encoding to Vary without dropping any
+// field names the handler already set. A compressed response still depends on
+// Accept-Encoding when Vary already lists another header such as Cookie.
+func addVaryAcceptEncoding(h http.Header) {
+	for _, vary := range h.Values("Vary") {
+		for _, field := range strings.Split(vary, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), "Accept-Encoding") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
 }
 
 // negotiateContentEncoding returns the best offered content encoding for the
