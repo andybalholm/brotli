@@ -2561,6 +2561,7 @@ func decoderDecompressStream(s *Reader, available_in *uint, next_in *[]byte, ava
 				}
 			}
 
+			s.buffer_length = 0
 			return saveErrorCode(s, result)
 		}
 	}

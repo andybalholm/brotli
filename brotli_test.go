@@ -1167,6 +1167,112 @@ func TestDecodeByteAtATimeWithExcessiveInput(t *testing.T) {
 	}
 }
 
+type chunksReader struct {
+	chunks [][]byte
+}
+
+func (r *chunksReader) Read(p []byte) (int, error) {
+	for len(r.chunks) > 0 && len(r.chunks[0]) == 0 {
+		r.chunks = r.chunks[1:]
+	}
+	if len(r.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.chunks[0])
+	r.chunks[0] = r.chunks[0][n:]
+	return n, nil
+}
+
+func readAllWithBufSize(r io.Reader, bufSize int) ([]byte, error) {
+	var out bytes.Buffer
+	buf := make([]byte, bufSize)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if err == io.EOF {
+			return out.Bytes(), nil
+		}
+		if err != nil {
+			return out.Bytes(), err
+		}
+	}
+}
+
+func TestDecodeShortReads(t *testing.T) {
+	// The 47-byte valid brotli prefix of TestDecodeByteAtATimeWithExcessiveInput
+	// finishes decoding while using the internal fallback buffer (s.buffer_length > 0)
+	// when read a byte at a time.
+	validPrefix := []byte("\x1b*\x00\x88\x9c\t6N\xa8w7\xbc$00K01\xbc20K012\x98\xc8\x81C[\xa0\xf7\xde$X.\xe91A0Z1$\xe0Y07000\xab#x\xf6\xda%2\x1e"[:47])
+	wantPrefix, err := Decode(validPrefix)
+	if err != nil {
+		t.Fatalf("Decode(validPrefix): %v", err)
+	}
+	got, err := io.ReadAll(NewReader(&oneByteReader{data: string(validPrefix)}))
+	if err != nil || !bytes.Equal(got, wantPrefix) {
+		t.Fatalf("oneByteReader validPrefix: got %d bytes, err=%v; want %d bytes, nil", len(got), err, len(wantPrefix))
+	}
+
+	opticks, err := os.ReadFile("testdata/Isaac.Newton-Opticks.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		length  int
+		quality int
+	}{
+		{50, 11},
+		{465, 10},
+		{1000, 10},
+	} {
+		want := opticks[:tc.length]
+		enc, err := Encode(want, WriterOptions{Quality: tc.quality})
+		if err != nil {
+			t.Fatalf("Encode(%d, q=%d): %v", tc.length, tc.quality, err)
+		}
+
+		// Valid stream, byte at a time.
+		for _, outBuf := range []int{1, 16, 4096} {
+			got, err := readAllWithBufSize(NewReader(&oneByteReader{data: string(enc)}), outBuf)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("len=%d q=%d oneByteReader outBuf=%d: got %d bytes, err=%v; want %d bytes, nil",
+					tc.length, tc.quality, outBuf, len(got), err, len(want))
+			}
+		}
+
+		// Valid stream, 2-chunk split right before the final byte.
+		split := len(enc) - 1
+		for _, outBuf := range []int{1, 4096} {
+			src := &chunksReader{chunks: [][]byte{enc[:split], enc[split:]}}
+			got, err := readAllWithBufSize(NewReader(src), outBuf)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("len=%d q=%d 2-chunk split outBuf=%d: got %d bytes, err=%v; want %d bytes, nil",
+					tc.length, tc.quality, outBuf, len(got), err, len(want))
+			}
+		}
+
+		// Trailing bytes in separate 1-byte reads must report errExcessiveInput without panicking.
+		trailing := append(append([]byte(nil), enc...), make([]byte, 16)...)
+		if _, err := io.ReadAll(NewReader(&oneByteReader{data: string(trailing)})); err != errExcessiveInput {
+			t.Fatalf("len=%d q=%d oneByteReader with trailing bytes: got %v, want %v",
+				tc.length, tc.quality, err, errExcessiveInput)
+		}
+
+		// Trailing byte in the same chunk as the final byte of the stream,
+		// including when output requires multiple Read calls (NeedsMoreOutput).
+		for _, outBuf := range []int{1, 4096} {
+			lastWithExtra := append([]byte{enc[split]}, 0x00)
+			src := &chunksReader{chunks: [][]byte{enc[:split], lastWithExtra}}
+			if _, err := readAllWithBufSize(NewReader(src), outBuf); err != errExcessiveInput {
+				t.Fatalf("len=%d q=%d 2-chunk split with trailing byte outBuf=%d: got %v, want %v",
+					tc.length, tc.quality, outBuf, err, errExcessiveInput)
+			}
+		}
+	}
+}
+
 type failOnceDest struct {
 	writes int
 	failAt int
