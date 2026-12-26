@@ -10,6 +10,8 @@ var acceptEncodingCases = []struct {
 	want           string
 }{
 	{"br;q=0.5, gzip", "gzip"},
+	{"br;Q=0.5, gzip", "gzip"},
+	{"gzip;q=0.5, br;Q=1", "br"},
 	{"br;q=0.5, *", "gzip"},
 	{"br;q=0, gzip", "gzip"},
 	{"br;q=0, *", "gzip"},
@@ -20,6 +22,7 @@ var acceptEncodingCases = []struct {
 	{"gzip,BR", "br"},
 	{"*;q=0.5, br;q=0", "gzip"},
 	{"*, br;q=0", "gzip"},
+	{"*, br;Q=0", "gzip"},
 	{"*;q=0.5, br", "br"},
 	{"*;q=0.1, gzip;q=0.5", "gzip"},
 	{"*, br;q=0, gzip;q=0", ""},
