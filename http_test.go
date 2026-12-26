@@ -2,6 +2,8 @@ package brotli
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +36,45 @@ func TestNegotiateContentEncoding(t *testing.T) {
 		if got != c.want {
 			t.Errorf("acceptEncoding=%q, got=%q, want=%q", c.acceptEncoding, got, c.want)
 		}
+	}
+}
+
+func TestHTTPCompressorVary(t *testing.T) {
+	cases := []struct {
+		name           string
+		existingVary   string
+		acceptEncoding string
+		wantEncoding   string
+		wantVary       []string
+	}{
+		{"empty", "", "br", "br", []string{"Accept-Encoding"}},
+		{"cookie", "Cookie", "br", "br", []string{"Cookie", "Accept-Encoding"}},
+		{"already", "Accept-Encoding", "br", "br", []string{"Accept-Encoding"}},
+		{"cookie and encoding", "Cookie, Accept-Encoding", "gzip", "gzip", []string{"Cookie, Accept-Encoding"}},
+		{"identity", "Cookie", "identity", "", []string{"Cookie", "Accept-Encoding"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			if c.existingVary != "" {
+				rec.Header().Set("Vary", c.existingVary)
+			}
+			req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+			req.Header.Set("Accept-Encoding", c.acceptEncoding)
+			w := HTTPCompressor(rec, req)
+			if _, err := w.Write([]byte("hello hello hello hello hello")); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.Header().Get("Content-Encoding"); got != c.wantEncoding {
+				t.Fatalf("Content-Encoding=%q, want %q", got, c.wantEncoding)
+			}
+			got := rec.Header().Values("Vary")
+			if strings.Join(got, "|") != strings.Join(c.wantVary, "|") {
+				t.Fatalf("Vary=%q, want %q", got, c.wantVary)
+			}
+		})
 	}
 }
