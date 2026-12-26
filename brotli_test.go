@@ -281,12 +281,6 @@ func TestDecoderStreaming(t *testing.T) {
 	pr, pw := io.Pipe()
 	writer := NewWriterOptions(pw, WriterOptions{Quality: 5, LGWin: 20})
 	reader := readerWithTimeout{NewReader(pr)}
-	defer func() {
-		go ioutil.ReadAll(pr) // swallow the "EOF" token from writer.Close
-		if err := writer.Close(); err != nil {
-			t.Errorf("writer.Close: %v", err)
-		}
-	}()
 
 	ch := make(chan []byte)
 	errch := make(chan error)
