@@ -28,6 +28,11 @@ var acceptEncodingCases = []struct {
 	{"*;q=0.5, br", "br"},
 	{"*;q=0.1, gzip;q=0.5", "gzip"},
 	{"*, br;q=0, gzip;q=0", ""},
+	// A malformed or extended entry must not discard the entries after it.
+	{"gzip;foo=bar, br;q=0.5", "br"},
+	{"gzip;q=0.5;foo=bar, br;q=0.9", "br"},
+	{"gzip;q=bogus, br", "br"},
+	{", gzip", "gzip"},
 }
 
 func TestNegotiateContentEncoding(t *testing.T) {

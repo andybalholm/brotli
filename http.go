@@ -93,32 +93,33 @@ type acceptSpec struct {
 
 // parseAccept parses Accept* headers.
 func parseAccept(header http.Header, key string) (specs []acceptSpec) {
-loop:
 	for _, s := range header[key] {
-		for {
+		for len(s) > 0 {
 			var spec acceptSpec
 			spec.Value, s = expectTokenSlash(s)
-			if spec.Value == "" {
-				continue loop
-			}
 			spec.Q = 1.0
 			s = skipSpace(s)
-			if strings.HasPrefix(s, ";") {
+			valid := spec.Value != ""
+			if valid && strings.HasPrefix(s, ";") {
 				s = skipSpace(s[1:])
 				if !strings.HasPrefix(s, "q=") && !strings.HasPrefix(s, "Q=") {
-					continue loop
-				}
-				spec.Q, s = expectQuality(s[2:])
-				if spec.Q < 0.0 {
-					continue loop
+					valid = false
+				} else {
+					spec.Q, s = expectQuality(s[2:])
+					valid = spec.Q >= 0.0
 				}
 			}
-			specs = append(specs, spec)
-			s = skipSpace(s)
-			if !strings.HasPrefix(s, ",") {
-				continue loop
+			if valid {
+				specs = append(specs, spec)
 			}
-			s = skipSpace(s[1:])
+			// Skip any parameters or other junk up to the next entry, so
+			// one malformed or extended entry does not discard the rest
+			// of the header.
+			if i := strings.Index(s, ","); i >= 0 {
+				s = skipSpace(s[i+1:])
+			} else {
+				break
+			}
 		}
 	}
 	return
@@ -148,13 +149,13 @@ func expectTokenSlash(s string) (token, rest string) {
 func expectQuality(s string) (q float64, rest string) {
 	switch {
 	case len(s) == 0:
-		return -1, ""
+		return -1, s
 	case s[0] == '0':
 		q = 0
 	case s[0] == '1':
 		q = 1
 	default:
-		return -1, ""
+		return -1, s
 	}
 	s = s[1:]
 	if !strings.HasPrefix(s, ".") {
