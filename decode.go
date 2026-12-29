@@ -1,5 +1,7 @@
 package brotli
 
+import "encoding/binary"
+
 /* Copyright 2013 Google Inc. All Rights Reserved.
 
    Distributed under MIT license.
@@ -339,15 +341,15 @@ bits that correspond to the decoded symbol.
 bits MUST contain at least 15 (BROTLI_HUFFMAN_MAX_CODE_LENGTH) valid bits.
 */
 func decodeSymbol(bits uint32, table []huffmanCode, br *bitReader) uint32 {
-	table = table[bits&huffmanTableMask:]
-	if table[0].bits > huffmanTableBits {
-		var nbits uint32 = uint32(table[0].bits) - huffmanTableBits
+	code := table[bits&huffmanTableMask]
+	if code.bits > huffmanTableBits {
+		var nbits uint32 = uint32(code.bits) - huffmanTableBits
 		dropBits(br, huffmanTableBits)
-		table = table[uint32(table[0].value)+((bits>>huffmanTableBits)&bitMask(nbits)):]
+		code = table[(bits&huffmanTableMask)+uint32(code.value)+((bits>>huffmanTableBits)&bitMask(nbits))]
 	}
 
-	dropBits(br, uint32(table[0].bits))
-	return uint32(table[0].value)
+	dropBits(br, uint32(code.bits))
+	return uint32(code.value)
 }
 
 /*
@@ -415,39 +417,74 @@ func safeReadSymbol(table []huffmanCode, br *bitReader, result *uint32) bool {
 	return safeDecodeSymbol(table, br, result)
 }
 
-/* Makes a look-up in first level Huffman table. Peeks 8 bits. */
-func preloadSymbol(safe int, table []huffmanCode, br *bitReader, bits *uint32, value *uint32) {
-	if safe != 0 {
-		return
+/*
+Decodes literals with a single Huffman tree into |dst|, until |dst| is full or
+there are fewer than 28 bytes of input left. Returns the number of literals.
+
+The bit reader is kept in local variables, so that the compiler can hold it in
+registers.
+*/
+func readLiterals(br *bitReader, table []huffmanCode, dst []byte) int {
+	val, bitPos, bytePos := br.val_, br.bit_pos_, br.byte_pos
+	input := br.input[:br.input_len]
+	n := 0
+	for n < len(dst) && uint(len(input))-bytePos >= 28 {
+		if bitPos >= 32 {
+			val = val>>32 | uint64(binary.LittleEndian.Uint32(input[bytePos:]))<<32
+			bitPos -= 32
+			bytePos += 4
+		}
+
+		bits := uint32(val >> (bitPos & 63))
+		code := table[bits&huffmanTableMask]
+		if code.bits > huffmanTableBits {
+			mask := uint32(1)<<((code.bits-huffmanTableBits)&31) - 1
+			bitPos += huffmanTableBits
+			code = table[(bits&huffmanTableMask)+uint32(code.value)+(bits>>huffmanTableBits)&mask]
+		}
+
+		bitPos += uint32(code.bits)
+		dst[n] = byte(code.value)
+		n++
 	}
 
-	table = table[getBits(br, huffmanTableBits):]
-	*bits = uint32(table[0].bits)
-	*value = uint32(table[0].value)
+	br.val_, br.bit_pos_, br.byte_pos = val, bitPos, bytePos
+	return n
 }
 
 /*
-Decodes the next Huffman code using data prepared by PreloadSymbol.
-
-Reads 0 - 15 bits. Also peeks 8 following bits.
+Like readLiterals, but selects the Huffman tree of each literal by its context.
+|p1| and |p2| are the last two bytes before |dst|.
 */
-func readPreloadedSymbol(table []huffmanCode, br *bitReader, bits *uint32, value *uint32) uint32 {
-	var result uint32 = *value
-	var ext []huffmanCode
-	if *bits > huffmanTableBits {
-		var val uint32 = get16BitsUnmasked(br)
-		ext = table[val&huffmanTableMask:][*value:]
-		var mask uint32 = bitMask((*bits - huffmanTableBits))
-		dropBits(br, huffmanTableBits)
-		ext = ext[(val>>huffmanTableBits)&mask:]
-		dropBits(br, uint32(ext[0].bits))
-		result = uint32(ext[0].value)
-	} else {
-		dropBits(br, *bits)
+func readLiteralsWithContext(br *bitReader, trees [][]huffmanCode, contextMap []byte, lut contextLUT, p1 byte, p2 byte, dst []byte) int {
+	val, bitPos, bytePos := br.val_, br.bit_pos_, br.byte_pos
+	input := br.input[:br.input_len]
+	n := 0
+	for n < len(dst) && uint(len(input))-bytePos >= 28 {
+		if bitPos >= 32 {
+			val = val>>32 | uint64(binary.LittleEndian.Uint32(input[bytePos:]))<<32
+			bitPos -= 32
+			bytePos += 4
+		}
+
+		table := trees[contextMap[getContext(p1, p2, lut)]]
+		bits := uint32(val >> (bitPos & 63))
+		code := table[bits&huffmanTableMask]
+		if code.bits > huffmanTableBits {
+			mask := uint32(1)<<((code.bits-huffmanTableBits)&31) - 1
+			bitPos += huffmanTableBits
+			code = table[(bits&huffmanTableMask)+uint32(code.value)+(bits>>huffmanTableBits)&mask]
+		}
+
+		bitPos += uint32(code.bits)
+		p2 = p1
+		p1 = byte(code.value)
+		dst[n] = p1
+		n++
 	}
 
-	preloadSymbol(0, table, br, bits, value)
-	return result
+	br.val_, br.bit_pos_, br.byte_pos = val, bitPos, bytePos
+	return n
 }
 
 func log2Floor(x uint32) uint32 {
@@ -1560,60 +1597,66 @@ func safeReadBitsMaybeZero(br *bitReader, n_bits uint32, val *uint32) bool {
 }
 
 /* Precondition: s->distance_code < 0. */
-func readDistanceInternal(safe int, s *Reader, br *bitReader) bool {
-	var distval int
-	var memento bitReaderState
-	var distance_tree []huffmanCode = []huffmanCode(s.distance_hgroup.htrees[s.dist_htree_index])
-	if safe == 0 {
-		s.distance_code = int(readSymbol(distance_tree, br))
-	} else {
-		var code uint32
-		bitReaderSaveState(br, &memento)
-		if !safeReadSymbol(distance_tree, br, &code) {
-			return false
-		}
-
-		s.distance_code = int(code)
-	}
+func readDistance(s *Reader, br *bitReader) {
+	distance_tree := s.distance_hgroup.htrees[s.dist_htree_index]
+	s.distance_code = int(readSymbol(distance_tree, br))
+	s.block_length[2]--
 
 	/* Convert the distance code to the actual distance by possibly
 	   looking up past distances from the s->ringbuffer. */
 	s.distance_context = 0
+	if s.distance_code&^0xF == 0 {
+		takeDistanceFromRingBuffer(s)
+		return
+	}
 
+	distval := s.distance_code - int(s.num_direct_distance_codes)
+	if distval >= 0 {
+		postfix := distval & s.distance_postfix_mask
+		distval >>= s.distance_postfix_bits
+		nbits := (uint32(distval) >> 1) + 1
+		offset := ((2 + (distval & 1)) << nbits) - 4
+		s.distance_code = int(s.num_direct_distance_codes) + ((offset + int(readBits(br, nbits))) << s.distance_postfix_bits) + postfix
+	}
+
+	s.distance_code = s.distance_code - numDistanceShortCodes + 1
+}
+
+/* Precondition: s->distance_code < 0. */
+func safeReadDistance(s *Reader, br *bitReader) bool {
+	var code uint32
+	var memento bitReaderState
+	distance_tree := s.distance_hgroup.htrees[s.dist_htree_index]
+	bitReaderSaveState(br, &memento)
+	if !safeReadSymbol(distance_tree, br, &code) {
+		return false
+	}
+
+	s.distance_code = int(code)
+
+	/* Convert the distance code to the actual distance by possibly
+	   looking up past distances from the s->ringbuffer. */
+	s.distance_context = 0
 	if s.distance_code&^0xF == 0 {
 		takeDistanceFromRingBuffer(s)
 		s.block_length[2]--
 		return true
 	}
 
-	distval = s.distance_code - int(s.num_direct_distance_codes)
+	distval := s.distance_code - int(s.num_direct_distance_codes)
 	if distval >= 0 {
-		var nbits uint32
-		var postfix int
-		var offset int
-		if safe == 0 && (s.distance_postfix_bits == 0) {
-			nbits = (uint32(distval) >> 1) + 1
-			offset = ((2 + (distval & 1)) << nbits) - 4
-			s.distance_code = int(s.num_direct_distance_codes) + offset + int(readBits(br, nbits))
-		} else {
-			/* This branch also works well when s->distance_postfix_bits == 0. */
-			var bits uint32
-			postfix = distval & s.distance_postfix_mask
-			distval >>= s.distance_postfix_bits
-			nbits = (uint32(distval) >> 1) + 1
-			if safe != 0 {
-				if !safeReadBitsMaybeZero(br, nbits, &bits) {
-					s.distance_code = -1 /* Restore precondition. */
-					bitReaderRestoreState(br, &memento)
-					return false
-				}
-			} else {
-				bits = readBits(br, nbits)
-			}
-
-			offset = ((2 + (distval & 1)) << nbits) - 4
-			s.distance_code = int(s.num_direct_distance_codes) + ((offset + int(bits)) << s.distance_postfix_bits) + postfix
+		var bits uint32
+		postfix := distval & s.distance_postfix_mask
+		distval >>= s.distance_postfix_bits
+		nbits := (uint32(distval) >> 1) + 1
+		if !safeReadBitsMaybeZero(br, nbits, &bits) {
+			s.distance_code = -1 /* Restore precondition. */
+			bitReaderRestoreState(br, &memento)
+			return false
 		}
+
+		offset := ((2 + (distval & 1)) << nbits) - 4
+		s.distance_code = int(s.num_direct_distance_codes) + ((offset + int(bits)) << s.distance_postfix_bits) + postfix
 	}
 
 	s.distance_code = s.distance_code - numDistanceShortCodes + 1
@@ -1621,59 +1664,44 @@ func readDistanceInternal(safe int, s *Reader, br *bitReader) bool {
 	return true
 }
 
-func readDistance(s *Reader, br *bitReader) {
-	readDistanceInternal(0, s, br)
-}
-
-func safeReadDistance(s *Reader, br *bitReader) bool {
-	return readDistanceInternal(1, s, br)
-}
-
-func readCommandInternal(safe int, s *Reader, br *bitReader, insert_length *int) bool {
-	var cmd_code uint32
-	var insert_len_extra uint32 = 0
-	var copy_length uint32
-	var v cmdLutElement
-	var memento bitReaderState
-	if safe == 0 {
-		cmd_code = readSymbol(s.htree_command, br)
-	} else {
-		bitReaderSaveState(br, &memento)
-		if !safeReadSymbol(s.htree_command, br, &cmd_code) {
-			return false
-		}
-	}
-
-	v = kCmdLut[cmd_code]
+func readCommand(s *Reader, br *bitReader, insert_length *int) {
+	v := &kCmdLut[readSymbol(s.htree_command, br)]
 	s.distance_code = int(v.distance_code)
 	s.distance_context = int(v.context)
 	s.dist_htree_index = s.dist_context_map_slice[s.distance_context]
 	*insert_length = int(v.insert_len_offset)
-	if safe == 0 {
-		if v.insert_len_extra_bits != 0 {
-			insert_len_extra = readBits(br, uint32(v.insert_len_extra_bits))
-		}
+	if v.insert_len_extra_bits != 0 {
+		*insert_length += int(readBits(br, uint32(v.insert_len_extra_bits)))
+	}
 
-		copy_length = readBits(br, uint32(v.copy_len_extra_bits))
-	} else {
-		if !safeReadBitsMaybeZero(br, uint32(v.insert_len_extra_bits), &insert_len_extra) || !safeReadBitsMaybeZero(br, uint32(v.copy_len_extra_bits), &copy_length) {
-			bitReaderRestoreState(br, &memento)
-			return false
-		}
+	s.copy_length = int(readBits(br, uint32(v.copy_len_extra_bits))) + int(v.copy_len_offset)
+	s.block_length[1]--
+}
+
+func safeReadCommand(s *Reader, br *bitReader, insert_length *int) bool {
+	var cmd_code uint32
+	var insert_len_extra uint32
+	var copy_length uint32
+	var memento bitReaderState
+	bitReaderSaveState(br, &memento)
+	if !safeReadSymbol(s.htree_command, br, &cmd_code) {
+		return false
+	}
+
+	v := &kCmdLut[cmd_code]
+	s.distance_code = int(v.distance_code)
+	s.distance_context = int(v.context)
+	s.dist_htree_index = s.dist_context_map_slice[s.distance_context]
+	*insert_length = int(v.insert_len_offset)
+	if !safeReadBitsMaybeZero(br, uint32(v.insert_len_extra_bits), &insert_len_extra) || !safeReadBitsMaybeZero(br, uint32(v.copy_len_extra_bits), &copy_length) {
+		bitReaderRestoreState(br, &memento)
+		return false
 	}
 
 	s.copy_length = int(copy_length) + int(v.copy_len_offset)
 	s.block_length[1]--
 	*insert_length += int(insert_len_extra)
 	return true
-}
-
-func readCommand(s *Reader, br *bitReader, insert_length *int) {
-	readCommandInternal(0, s, br, insert_length)
-}
-
-func safeReadCommand(s *Reader, br *bitReader, insert_length *int) bool {
-	return readCommandInternal(1, s, br, insert_length)
 }
 
 func checkInputAmountMaybeSafe(safe int, br *bitReader, num uint) bool {
@@ -1689,7 +1717,6 @@ func processCommandsInternal(safe int, s *Reader) int {
 	var i int = s.loop_counter
 	var result int = decoderSuccess
 	var br *bitReader = &s.br
-	var hc []huffmanCode
 
 	if !checkInputAmountMaybeSafe(safe, br, 28) {
 		result = decoderNeedsMoreInput
@@ -1762,9 +1789,6 @@ CommandInner:
 
 	/* Read the literals in the command. */
 	if s.trivial_literal_context != 0 {
-		var bits uint32
-		var value uint32
-		preloadSymbol(safe, s.literal_htree, br, &bits, &value)
 		for {
 			if !checkInputAmountMaybeSafe(safe, br, 28) { /* 162 bits + 7 bytes */
 				s.state = stateCommandInner
@@ -1784,14 +1808,15 @@ CommandInner:
 					goto saveStateAndReturn
 				}
 
-				preloadSymbol(safe, s.literal_htree, br, &bits, &value)
 				if s.trivial_literal_context == 0 {
 					goto CommandInner
 				}
 			}
 
+			n := 1
 			if safe == 0 {
-				s.ringbuffer[pos] = byte(readPreloadedSymbol(s.literal_htree, br, &bits, &value))
+				n = min(i, s.ringbuffer_size-pos, int(s.block_length[0]))
+				n = readLiterals(br, s.literal_htree, s.ringbuffer[pos:][:n])
 			} else {
 				var literal uint32
 				if !safeReadSymbol(s.literal_htree, br, &literal) {
@@ -1802,23 +1827,19 @@ CommandInner:
 				s.ringbuffer[pos] = byte(literal)
 			}
 
-			s.block_length[0]--
-			pos++
+			s.block_length[0] -= uint32(n)
+			pos += n
+			i -= n
 			if pos == s.ringbuffer_size {
 				s.state = stateCommandInnerWrite
-				i--
 				goto saveStateAndReturn
 			}
-			i--
 			if i == 0 {
 				break
 			}
 		}
 	} else {
-		var p1 byte = s.ringbuffer[(pos-1)&s.ringbuffer_mask]
-		var p2 byte = s.ringbuffer[(pos-2)&s.ringbuffer_mask]
 		for {
-			var context byte
 			if !checkInputAmountMaybeSafe(safe, br, 28) { /* 162 bits + 7 bytes */
 				s.state = stateCommandInner
 				result = decoderNeedsMoreInput
@@ -1842,30 +1863,30 @@ CommandInner:
 				}
 			}
 
-			context = getContext(p1, p2, s.context_lookup)
-			hc = []huffmanCode(s.literal_hgroup.htrees[s.context_map_slice[context]])
-			p2 = p1
+			p1 := s.ringbuffer[(pos-1)&s.ringbuffer_mask]
+			p2 := s.ringbuffer[(pos-2)&s.ringbuffer_mask]
+			n := 1
 			if safe == 0 {
-				p1 = byte(readSymbol(hc, br))
+				n = min(i, s.ringbuffer_size-pos, int(s.block_length[0]))
+				n = readLiteralsWithContext(br, s.literal_hgroup.htrees, s.context_map_slice, s.context_lookup, p1, p2, s.ringbuffer[pos:][:n])
 			} else {
 				var literal uint32
+				hc := s.literal_hgroup.htrees[s.context_map_slice[getContext(p1, p2, s.context_lookup)]]
 				if !safeReadSymbol(hc, br, &literal) {
 					result = decoderNeedsMoreInput
 					goto saveStateAndReturn
 				}
 
-				p1 = byte(literal)
+				s.ringbuffer[pos] = byte(literal)
 			}
 
-			s.ringbuffer[pos] = p1
-			s.block_length[0]--
-			pos++
+			s.block_length[0] -= uint32(n)
+			pos += n
+			i -= n
 			if pos == s.ringbuffer_size {
 				s.state = stateCommandInnerWrite
-				i--
 				goto saveStateAndReturn
 			}
-			i--
 			if i == 0 {
 				break
 			}
@@ -1992,7 +2013,7 @@ CommandPostDecodeLiterals:
 		/* There are 32+ bytes of slack in the ring-buffer allocation.
 		   Also, we have 16 short codes, that make these 16 bytes irrelevant
 		   in the ring-buffer. Let's copy over them as a first guess. */
-		copy(copy_dst, copy_src[:16])
+		*(*[16]byte)(copy_dst) = *(*[16]byte)(copy_src)
 
 		if src_end > pos && dst_end > src_start {
 			/* Regions intersect. */
@@ -2011,7 +2032,7 @@ CommandPostDecodeLiterals:
 			} else {
 				/* This branch covers about 45% cases.
 				   Fixed size short copy allows more compiler optimizations. */
-				copy(copy_dst[16:], copy_src[16:][:16])
+				*(*[16]byte)(copy_dst[16:]) = *(*[16]byte)(copy_src[16:])
 			}
 		}
 	}
